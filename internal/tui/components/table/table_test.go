@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dlvhdr/gh-dash/v4/internal/config"
@@ -116,4 +118,50 @@ func TestIncrementalRender_MatchesAFullRender(t *testing.T) {
 	m.Columns[2].Hidden = boolp(true)
 	m.SyncViewPortContent()
 	check("after hiding a column")
+}
+
+// oldPipeline is how the rows reached the screen before only visible rows were
+// assembled: every rendered row joined into one string, handed to a bubbles
+// viewport, scrolled to the window's first line, then padded to width. It is
+// kept here as the reference the visible-only view must match exactly.
+func oldPipeline(m Model) string {
+	top, _ := m.ScrollState()
+	w, h := m.dimensions.Width, m.dimensions.Height
+	vp := viewport.New(viewport.WithWidth(w), viewport.WithHeight(h))
+	vp.SetContent(lipgloss.JoinVertical(lipgloss.Left, m.rendered...))
+	vp.SetYOffset(top * m.rowsViewport.ListItemHeight)
+
+	return lipgloss.NewStyle().Width(w).MaxWidth(w).Render(vp.View())
+}
+
+// Only the visible rows are assembled for the screen -- joining and re-measuring
+// all of them on every cursor move made a scroll event cost O(rows). Whatever the
+// shortcut, the screen must be byte-for-byte what the old full pipeline produced:
+// at the end of the list (where the viewport clamps its offset when the height
+// isn't a multiple of the row height), with rows wider than the viewport, and
+// after the list shrinks or grows.
+func TestVisibleRowsView_MatchesTheFullPipeline(t *testing.T) {
+	ctx := testCtx(t)
+	for _, h := range []int{15, 16, 17, 40} {
+		m := newTable(ctx, constants.Dimensions{Width: 70, Height: h}, testColumns(), testRows(30, "a"))
+		check := func(what string) {
+			t.Helper()
+			require.Equal(t, oldPipeline(m), m.renderBody(), "height %d: %s", h, what)
+		}
+		check("at the top")
+		for range 12 {
+			m.NextItem()
+		}
+		check("scrolled past a page")
+		m.LastItem()
+		check("at the end of the list")
+		m.SetRows(testRows(8, "b"))
+		check("after shrinking under the window")
+		m.SetRows(testRows(45, "c"))
+		m.SetCurrItem(30)
+		check("after growing and jumping")
+		m.SetDimensions(constants.Dimensions{Width: 40, Height: h})
+		m.SyncViewPortContent()
+		check("narrower than the rows")
+	}
 }

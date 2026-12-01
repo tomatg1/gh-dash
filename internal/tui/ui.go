@@ -1102,27 +1102,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseWheelMsg:
-		// Rows move under the pointer; a kept highlight would mark the wrong text.
-		m.sel.active = false
-		if currSection == nil {
-			return m, nil
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			cmds = append(cmds, m.scrollWheel(currSection, 1))
+		case tea.MouseWheelDown:
+			cmds = append(cmds, m.scrollWheel(currSection, -1))
 		}
-		// Default matches macOS natural scrolling: a two-finger-down gesture (the
-		// terminal reports it as a wheel-up event there) moves the selection DOWN
-		// the list. mouseWheelReverse flips it for a classic mouse.
-		down := msg.Button == tea.MouseWheelUp
-		if m.ctx.Config.Defaults.MouseWheelReverse {
-			down = msg.Button == tea.MouseWheelDown
-		}
-		if msg.Button == tea.MouseWheelUp || msg.Button == tea.MouseWheelDown {
-			if down {
-				currSection.NextRow()
-			} else {
-				currSection.PrevRow()
-			}
-			m.userMovedSelection(currSection)
-			cmds = append(cmds, m.onViewedRowScrolled())
-		}
+
+	case scrollByMsg:
+		cmds = append(cmds, m.scrollWheel(currSection, msg.wheelUps))
 
 	case tea.WindowSizeMsg:
 		m.onWindowSizeChanged(msg)
@@ -1344,6 +1332,33 @@ func (m *Model) markNotificationAsRead(notificationId string) {
 		Unread: false,
 	}
 	m.updateNotificationSections(readStateMsg)
+}
+
+// scrollWheel moves the selection for wheelUps MouseWheelUp events (negative:
+// MouseWheelDown) -- one wheel event, or a burst folded by WheelCoalescer.
+func (m *Model) scrollWheel(s section.Section, wheelUps int) tea.Cmd {
+	// Rows move under the pointer; a kept highlight would mark the wrong text.
+	m.sel.active = false
+	if s == nil || wheelUps == 0 {
+		return nil
+	}
+	// Default matches macOS natural scrolling: a two-finger-down gesture (the
+	// terminal reports it as a wheel-up event there) moves the selection DOWN the
+	// list. mouseWheelReverse flips it for a classic mouse.
+	down := wheelUps > 0
+	if m.ctx.Config.Defaults.MouseWheelReverse {
+		down = !down
+	}
+	for range max(wheelUps, -wheelUps) {
+		if down {
+			s.NextRow()
+		} else {
+			s.PrevRow()
+		}
+	}
+	m.userMovedSelection(s)
+
+	return m.onViewedRowScrolled()
 }
 
 // rowSettleDelay is how long the selection must rest before the work that

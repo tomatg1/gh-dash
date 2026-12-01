@@ -272,7 +272,11 @@ func init() {
 			defer pprof.StopCPUProfile()
 		}
 
-		p := tea.NewProgram(model)
+		// Trackpad bursts fold into at most one frame per interval; see
+		// tui.WheelCoalescer.
+		wheel := tui.NewWheelCoalescer(33 * time.Millisecond)
+		p := tea.NewProgram(model, tea.WithFilter(wheel.Filter))
+		wheel.Bind(p.Send)
 		if _, err := p.Run(); err != nil {
 			fmt.Printf("%+v\n", err)
 			log.Fatal("fatal error during run", "err", err)

@@ -1,9 +1,12 @@
 package listviewport
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/viewport"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/constants"
@@ -172,4 +175,22 @@ func TestSetNumItems_ClampsTheWindowWhenTheListShrinks(t *testing.T) {
 	require.Equal(t, 4, m.bottomBoundId-m.topBoundId, "the window keeps its height")
 	require.LessOrEqual(t, m.GetCurrItem(), 9, "the cursor must stay inside the list")
 	require.GreaterOrEqual(t, m.GetCurrItem(), m.topBoundId, "the cursor must stay inside the window")
+}
+
+// The viewport assembles its window from row blocks itself, and must do what the
+// bubbles viewport it replaced did with the same content -- including cutting
+// every line when any row is wider than the window.
+func TestView_MatchesABubblesViewportOverTheSameContent(t *testing.T) {
+	rows := []string{"short one\nsecond", strings.Repeat("wide ", 30) + "\nx", "c\nd", "e\nf"}
+	lines := [][]int{{9, 6}, {150, 1}, {1, 1}, {1, 1}}
+	m := newTestModel(testModelOpts{numItems: 4, viewportHeight: 3, itemHeight: 2})
+	m.SetDimensions(constants.Dimensions{Width: 40, Height: 3})
+	m.SetRows(rows, lines, lipgloss.Width(rows[1])) // window at the top: the wide row is on screen
+
+	vp := viewport.New(viewport.WithWidth(40), viewport.WithHeight(3))
+	vp.SetContent(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	vp.SetYOffset(m.topBoundId * 2)
+	want := lipgloss.NewStyle().Width(40).MaxWidth(40).Render(vp.View())
+
+	require.Equal(t, want, m.View())
 }

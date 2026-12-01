@@ -1,10 +1,12 @@
 package listviewport
 
 import (
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/viewport"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/constants"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/context"
@@ -29,6 +31,14 @@ type Model struct {
 	// behind a pointer because callers render through value copies.
 	contentGen int
 	memo       *viewMemo
+
+	// The rendered rows, as the table caches them, with each block's line count
+	// and the widest line across all of them. Only the rows in the window are
+	// assembled for the screen: joining and re-measuring every row on every cursor
+	// move made a scroll event cost O(rows) -- the dominant cost on long lists.
+	rows     []string
+	lineW    [][]int // lineW[i][j]: width of line j of rows[i], measured when it rendered
+	maxWidth int
 }
 
 type viewKey struct{ gen, yOffset, width, height int }
@@ -97,7 +107,6 @@ func (m *Model) fitWindow() {
 
 	m.topBoundId = top
 	m.bottomBoundId = utils.Min(n-1, top+perPage-1)
-	m.viewport.SetYOffset(top * m.ListItemHeight)
 }
 
 // SetNumItems updates the item count, keeping the window where the scroll left
@@ -120,13 +129,62 @@ func (m *Model) SetItemHeight(height int) {
 	m.fitWindow()
 }
 
-// SyncViewPort replaces the rendered content. The scroll offset is re-applied
-// afterwards because the viewport clamps it to the content it has: an offset set
-// while the content was still empty (a freshly built list) would be lost.
-func (m *Model) SyncViewPort(content string) {
+// SetRows hands over the rendered rows: rows[i] is item i's block and
+// lineWidths[i] the width of each of its lines, measured once when the row
+// rendered; maxWidth is the widest line across all of them. The slices are kept,
+// not copied; call again whenever any of them changes.
+func (m *Model) SetRows(rows []string, lineWidths [][]int, maxWidth int) {
 	m.contentGen++
-	m.viewport.SetContent(content)
-	m.viewport.SetYOffset(m.topBoundId * m.ListItemHeight)
+	m.rows, m.lineW, m.maxWidth = rows, lineWidths, maxWidth
+}
+
+// yOffset is the first content line shown. It reproduces the bubbles viewport
+// this replaced, which clamped the offset so the last line sits at the bottom:
+// at the end of a list whose height isn't a multiple of the item height, that
+// shifts the window down by the remainder.
+func (m *Model) yOffset() int {
+	total := 0
+	for _, w := range m.lineW {
+		total += len(w)
+	}
+
+	return utils.Max(0, utils.Min(m.topBoundId*m.ListItemHeight, total-m.viewport.Height()))
+}
+
+// visibleLines collects a screenful of content lines from the offset down,
+// splitting only the rows that land in the window, with each line's width.
+func (m *Model) visibleLines() ([]string, []int) {
+	w, h := m.viewport.Width(), m.viewport.Height()
+	start, line := m.yOffset(), 0
+	var out []string
+	var widths []int
+	for i, block := range m.rows {
+		if len(out) >= h {
+			break
+		}
+		n := len(m.lineW[i])
+		if line+n <= start {
+			line += n
+			continue
+		}
+		for j, l := range strings.Split(block, "\n") {
+			if line+j >= start && len(out) < h {
+				out = append(out, l)
+				widths = append(widths, m.lineW[i][j])
+			}
+		}
+		line += n
+	}
+	// As the bubbles viewport did: when any line in the list is wider than the
+	// window, every visible line is cut to it.
+	if m.maxWidth > w {
+		for i := range out {
+			out[i] = ansi.Cut(out[i], 0, w)
+			widths[i] = ansi.StringWidth(out[i])
+		}
+	}
+
+	return out, widths
 }
 
 func (m *Model) getNumPrsPerPage() int {
@@ -207,15 +265,36 @@ func (m *Model) SetDimensions(dimensions constants.Dimensions) {
 }
 
 func (m *Model) View() string {
-	key := viewKey{m.contentGen, m.viewport.YOffset(), m.viewport.Width(), m.viewport.Height()}
+	w, h := m.viewport.Width(), m.viewport.Height()
+	key := viewKey{m.contentGen, m.yOffset(), w, h}
 	if m.memo != nil && m.memo.ok && m.memo.key == key {
 		return m.memo.out
 	}
 
-	out := lipgloss.NewStyle().
-		Width(m.viewport.Width()).
-		MaxWidth(m.viewport.Width()).
-		Render(m.viewport.View())
+	var out string
+	if w > 0 && h > 0 {
+		// Lines are padded to the window width and the window filled to its
+		// height with blank lines -- exactly what padding through lipgloss styles
+		// produced, without measuring every character again: the widths were
+		// measured once, when each row rendered.
+		lines, widths := m.visibleLines()
+		var b strings.Builder
+		blank := strings.Repeat(" ", w)
+		for i := range h {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			if i < len(lines) {
+				b.WriteString(lines[i])
+				b.WriteString(strings.Repeat(" ", max(0, w-widths[i])))
+			} else {
+				b.WriteString(blank)
+			}
+		}
+		out = b.String()
+	} else {
+		out = lipgloss.NewStyle().Width(w).MaxWidth(w).Render("")
+	}
 	if m.memo != nil {
 		*m.memo = viewMemo{key: key, out: out, ok: true}
 	}

@@ -35,10 +35,12 @@ type Model struct {
 	// program context is re-synced into every tab's table per message), and it
 	// was the single largest cost in the event loop.
 	rendered    []string
-	renderedSel int    // cursor row the cache was rendered with; -1 = none
-	renderedKey string // what EVERY row's rendering depends on; see renderKey
-	dirty       []bool // rows whose cells changed since they were rendered
-	synced      bool   // the viewport has been given content at least once
+	renderedLW  [][]int // width of each line of each rendered row
+	renderedW   []int   // widest line of each rendered row
+	renderedSel int     // cursor row the cache was rendered with; -1 = none
+	renderedKey string  // what EVERY row's rendering depends on; see renderKey
+	dirty       []bool  // rows whose cells changed since they were rendered
+	synced      bool    // the viewport has been given content at least once
 
 	// Last header and last full view, kept because View runs every frame and
 	// its output rarely changes. Behind a pointer: View has a value receiver.
@@ -289,6 +291,8 @@ func (m *Model) SyncViewPortContent() {
 	}
 	if len(m.rendered) != len(m.Rows) {
 		m.rendered = resizeStrings(m.rendered, len(m.Rows))
+		m.renderedLW = resizeWidths(m.renderedLW, len(m.Rows))
+		m.renderedW = resizeInts(m.renderedW, len(m.Rows))
 		m.dirty = resizeDirty(m.dirty, len(m.Rows))
 		all = true
 	}
@@ -298,6 +302,7 @@ func (m *Model) SyncViewPortContent() {
 	for i := range m.Rows {
 		if all || m.dirty[i] || (curr != m.renderedSel && (i == curr || i == m.renderedSel)) {
 			m.rendered[i] = m.renderRow(i, headerColumns)
+			m.renderedLW[i], m.renderedW[i] = lineWidths(m.rendered[i])
 			m.dirty[i] = false
 			changed = true
 		}
@@ -306,7 +311,7 @@ func (m *Model) SyncViewPortContent() {
 
 	if changed || !m.synced {
 		m.synced = true
-		m.rowsViewport.SyncViewPort(lipgloss.JoinVertical(lipgloss.Left, m.rendered...))
+		m.rowsViewport.SetRows(m.rendered, m.renderedLW, slices.Max(append([]int{0}, m.renderedW...)))
 	}
 }
 
@@ -341,6 +346,36 @@ func resizeStrings(s []string, n int) []string {
 	}
 
 	return append(s, make([]string, n-len(s))...)
+}
+
+// lineWidths measures each line of a rendered row once, so assembling the screen
+// never has to measure again.
+func lineWidths(block string) ([]int, int) {
+	lines := strings.Split(block, "\n")
+	widths := make([]int, len(lines))
+	widest := 0
+	for i, l := range lines {
+		widths[i] = ansi.StringWidth(l)
+		widest = max(widest, widths[i])
+	}
+
+	return widths, widest
+}
+
+func resizeWidths(s [][]int, n int) [][]int {
+	if n <= len(s) {
+		return s[:n]
+	}
+
+	return append(s, make([][]int, n-len(s))...)
+}
+
+func resizeInts(s []int, n int) []int {
+	if n <= len(s) {
+		return s[:n]
+	}
+
+	return append(s, make([]int, n-len(s))...)
 }
 
 func resizeDirty(d []bool, n int) []bool {
