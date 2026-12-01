@@ -88,6 +88,10 @@ type Model struct {
 	section.BaseModel
 	Prs []prrow.Data
 
+	// pages is how many pages of search results the rows hold; a quiet
+	// re-search only covers the first, so it stands down past one.
+	pages int
+
 	// The cursor row the table's cells were last built for, and when. The
 	// selected row's cells carry selected styling, so a cursor move restyles the
 	// two rows whose selected-ness changed instead of rebuilding every row.
@@ -286,8 +290,10 @@ func (m *Model) Update(msg tea.Msg) (section.Section, tea.Cmd) {
 		if m.LastFetchTaskId == msg.TaskId {
 			if m.PageInfo != nil {
 				m.Prs = append(m.Prs, msg.Prs...)
+				m.pages++
 			} else {
 				m.Prs = msg.Prs
+				m.pages = 1
 			}
 			m.TotalCount = msg.TotalCount
 			m.PageInfo = &msg.PageInfo
@@ -669,6 +675,7 @@ func (m *Model) FetchNextPageSectionRows() []tea.Cmd {
 	startCmd := m.Ctx.StartTask(task)
 	cmds = append(cmds, startCmd)
 
+	window, held := m.mergedWindow(), m.heldMerged()
 	fetchCmd := func() tea.Msg {
 		limit := m.Config.Limit
 		if limit == nil {
@@ -693,17 +700,16 @@ func (m *Model) FetchNextPageSectionRows() []tea.Cmd {
 		// first page (PageInfo == nil) so pagination doesn't re-append them, and
 		// not at all while the `M` toggle hides them — no point paying for a search
 		// whose results would be filtered straight back out.
-		if m.PageInfo == nil && !m.Ctx.HideMergedPRs {
-			if w := m.Ctx.Config.Defaults.ResolveMergedWindow(m.Config.ShowMergedFor); w > 0 {
-				// No date qualifier in the search; the window is applied to
-				// mergedAt here (see data.MergedQuery for why).
-				if mres, mErr := data.FetchPullRequests(data.MergedQuery(m.GetFilters()), *limit, nil); mErr == nil {
-					recent := data.MergedSince(mres.Prs, time.Now().Add(-w))
-					// Newest merge first: search returns them by last update, not merge.
-					data.SortByMergedAtDesc(recent)
-					res.Prs = append(res.Prs, recent...)
-				}
+		// Only on the first page, so pagination doesn't re-append them. The
+		// merged rows already held are kept alongside what the merged search finds
+		// (see withRecentMerged), so a search that comes back short doesn't empty
+		// the block.
+		if m.PageInfo == nil && window > 0 {
+			var searched []data.PullRequestData
+			if mres, mErr := data.FetchPullRequests(data.MergedQuery(m.GetFilters()), *limit, nil); mErr == nil {
+				searched = mres.Prs
 			}
+			res.Prs = withRecentMerged(res.Prs, searched, held, time.Now().Add(-window))
 		}
 
 		prs := make([]prrow.Data, 0)

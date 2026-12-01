@@ -211,8 +211,12 @@ type Defaults struct {
 	Layout                 LayoutConfig  `yaml:"layout,omitempty"`
 	RefetchIntervalMinutes int           `yaml:"refetchIntervalMinutes,omitempty"`
 	RefetchIntervalSeconds int           `yaml:"refetchIntervalSeconds,omitempty"`
-	DateFormat             string        `yaml:"dateFormat,omitempty"`
-	MouseMode              MouseMode     `yaml:"mouseMode,omitempty"`
+	// SearchIntervalSeconds is how often the PRs view re-runs its searches to
+	// find PRs not listed yet. Between searches, each refetch interval only
+	// re-reads the listed PRs by ID (one query for every tab). 0 means 600.
+	SearchIntervalSeconds int       `yaml:"searchIntervalSeconds,omitempty"`
+	DateFormat            string    `yaml:"dateFormat,omitempty"`
+	MouseMode             MouseMode `yaml:"mouseMode,omitempty"`
 	// URLOpenCommand, when set, is used to open PR/issue URLs instead of the OS
 	// default browser. Rendered as a text/template with {{.URL}} and run via
 	// `sh -c`, so links can be routed to a specific browser or profile.
@@ -319,6 +323,16 @@ func (d Defaults) UsesMergeQueue(repoNameWithOwner string) bool {
 // refetchIntervalSeconds takes precedence over refetchIntervalMinutes when set
 // (>0), so sub-minute intervals are possible; otherwise the minute value is
 // used. A result of 0 means auto-refresh is disabled.
+// EffectiveSearchSeconds is the PRs view's search interval; see
+// SearchIntervalSeconds.
+func (d Defaults) EffectiveSearchSeconds() int {
+	if d.SearchIntervalSeconds > 0 {
+		return d.SearchIntervalSeconds
+	}
+
+	return 600
+}
+
 func (d Defaults) EffectiveRefetchSeconds() int {
 	if d.RefetchIntervalSeconds > 0 {
 		return d.RefetchIntervalSeconds

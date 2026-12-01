@@ -52,6 +52,11 @@ import (
 )
 
 type Model struct {
+	// PRs view refresh: when its searches last ran, and whether a by-ID re-read
+	// of the listed PRs is in flight (see watchPRs).
+	lastPRSearch  time.Time
+	watchInFlight bool
+
 	keys             *keys.KeyMap
 	sidebar          sidebar.Model
 	prView           prview.Model
@@ -787,9 +792,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case intervalRefresh:
+		if m.ctx.View == config.PRsView && len(m.prSections()) > 0 {
+			// Between searches, only re-read what's listed; see prssection/watch.go.
+			search := time.Duration(m.ctx.Config.Defaults.EffectiveSearchSeconds()) * time.Second
+			if time.Since(m.lastPRSearch) >= search {
+				cmds = append(cmds, m.rediscoverPRs())
+			} else {
+				cmds = append(cmds, m.watchPRs())
+			}
+			cmds = append(cmds, m.doRefreshAtInterval())
+			break
+		}
 		newSections, fetchSectionsCmds := m.fetchAllViewSections()
 		m.setCurrentViewSections(newSections)
 		cmds = append(cmds, fetchSectionsCmds, m.doRefreshAtInterval())
+
+	case watchPRsSoonMsg:
+		cmds = append(cmds, m.watchPRs())
+
+	case prsWatchedMsg:
+		m.watchInFlight = false
+		if msg.err != nil {
+			log.Error("watching PRs failed", "err", msg.err)
+		}
+		// Even without fresh data, merged rows past the window still age out.
+		cmds = append(cmds, m.applyToPRSections(func(s *prssection.Model) bool {
+			return s.ApplyWatch(msg.fresh, time.Now())
+		}))
+
+	case prssection.SectionPullRequestsRediscoveredMsg:
+		if msg.Err != nil {
+			log.Error("re-searching PRs failed", "section", msg.SectionId, "err", msg.Err)
+		}
+		cmds = append(cmds, m.applyToPRSections(func(s *prssection.Model) bool {
+			return s.Id == msg.SectionId && s.ApplyRediscovered(msg)
+		}))
 
 	case userFetchedMsg:
 		m.ctx.User = msg.user
@@ -815,6 +852,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			scmd := m.updateSection(msg.SectionId, msg.SectionType, msg.Msg)
 			cmds = append(cmds, scmd)
+
+			// An action of ours (merge, close, label...) was applied to the row
+			// locally; read it back shortly for what follows from it (merge state,
+			// checks), rather than waiting for the next tick.
+			if _, ok := msg.Msg.(tasks.UpdatePRMsg); ok && msg.Err == nil {
+				cmds = append(cmds, tea.Tick(watchAfterActionDelay, func(time.Time) tea.Msg {
+					return watchPRsSoonMsg{}
+				}))
+			}
 
 			syncCmd := m.syncSidebar()
 			cmds = append(cmds, syncCmd)
@@ -2058,6 +2104,7 @@ func (m *Model) fetchAllViewSections() ([]section.Section, tea.Cmd) {
 		m.notifications = s
 		return s, tea.Batch(cmds...)
 	case config.PRsView:
+		m.lastPRSearch = time.Now()
 		s, prcmds := prssection.FetchAllSections(m.ctx, m.prs)
 		cmds = append(cmds, prcmds)
 		return s, tea.Batch(cmds...)
@@ -2389,6 +2436,96 @@ func fetchUser() tea.Msg {
 }
 
 type intervalRefresh time.Time
+
+// watchAfterActionDelay is how long after an action of ours the listed PRs are
+// read back: long enough for GitHub to have applied it (a merge, an enqueue).
+const watchAfterActionDelay = 5 * time.Second
+
+type watchPRsSoonMsg struct{}
+
+type prsWatchedMsg struct {
+	fresh map[string]data.PullRequestData
+	err   error
+}
+
+func (m *Model) prSections() []*prssection.Model {
+	var out []*prssection.Model
+	for _, s := range m.prs {
+		if p, ok := s.(*prssection.Model); ok && p != nil {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// watchPRs checks every listed PR, across all the PR tabs, for changes: one
+// cheap stamp read for all of them (1 point per 100), then a full re-read of
+// only those whose stamp moved -- usually none.
+func (m *Model) watchPRs() tea.Cmd {
+	if m.watchInFlight {
+		return nil
+	}
+	held := map[string]data.PullRequestStamp{}
+	var ids []string
+	for _, s := range m.prSections() {
+		for _, r := range s.Prs {
+			if r.Primary == nil || r.Primary.Id == "" {
+				continue
+			}
+			if _, dup := held[r.Primary.Id]; !dup {
+				held[r.Primary.Id] = data.StampOf(*r.Primary)
+				ids = append(ids, r.Primary.Id)
+			}
+		}
+	}
+	m.watchInFlight = true
+
+	return func() tea.Msg {
+		if len(ids) == 0 {
+			// Nothing to read; still lets merged rows age out.
+			return prsWatchedMsg{}
+		}
+		stamps, err := data.FetchPullRequestStamps(ids)
+		if err != nil {
+			return prsWatchedMsg{err: err}
+		}
+		changed := data.ChangedStamps(ids, held, stamps)
+		if len(changed) == 0 {
+			return prsWatchedMsg{}
+		}
+		fresh, err := data.FetchPullRequestsByID(changed)
+
+		return prsWatchedMsg{fresh: fresh, err: err}
+	}
+}
+
+// rediscoverPRs re-runs each PR tab's search quietly, to find PRs not yet listed.
+func (m *Model) rediscoverPRs() tea.Cmd {
+	m.lastPRSearch = time.Now()
+	var cmds []tea.Cmd
+	for _, s := range m.prSections() {
+		cmds = append(cmds, s.Rediscover())
+	}
+
+	return tea.Batch(cmds...)
+}
+
+// applyToPRSections runs apply on each PR section and, when it changed the one
+// on screen, points the preview at the (possibly replaced) current row and
+// re-reads it if its data changed -- without resetting the preview's tab or
+// scroll, as a refresh isn't the user moving.
+func (m *Model) applyToPRSections(apply func(*prssection.Model) bool) tea.Cmd {
+	curr := m.getCurrSection()
+	var cmds []tea.Cmd
+	for _, s := range m.prSections() {
+		if apply(s) && curr != nil && s.GetId() == curr.GetId() && m.ctx.View == config.PRsView {
+			cmds = append(cmds, m.syncSidebar(), m.prView.EnrichCurrRow())
+		}
+	}
+
+	return tea.Batch(cmds...)
+}
 
 func (m *Model) doRefreshAtInterval() tea.Cmd {
 	secs := m.ctx.Config.Defaults.EffectiveRefetchSeconds()

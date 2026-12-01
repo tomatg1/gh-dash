@@ -197,7 +197,9 @@ defaults:
 ```
 
 `0` on both disables auto-refresh. The refresh tick is driven off the effective
-seconds value. **This config's current setting is `refetchIntervalSeconds: 30`.**
+seconds value. **This config's current setting is `refetchIntervalSeconds: 60`.**
+In the PRs view the tick no longer re-searches: see *Refresh: watch, don't
+re-search* below.
 
 ### Open links in a chosen browser profile (commit `9adb343`)
 
@@ -649,6 +651,72 @@ whole window at once) you still have the terminal's own selection:
 
 ---
 
+### Scrolling at the operator's real size (`local.27`)
+
+`local.25` measured at 180x50 with 20–40 rows a tab. At the operator's real
+setup (Terminal ~112x57, ~60 rows a tab) a wheel event still cost 12–16 ms,
+which saturates the loop at trackpad rates: every cursor move re-joined all rows
+and the bubbles viewport re-split and re-measured them (three full-width passes
+per event). Two changes:
+
+- **Only the visible rows are assembled.** The table hands its cached row blocks
+  to `listviewport`, with each line's width measured once when the row renders;
+  the viewport takes a screenful from the offset and pads it — no re-measuring.
+  Output is byte-identical to the old pipeline:
+  `TestVisibleRowsView_MatchesTheFullPipeline` holds it to an oracle that runs
+  the old JoinVertical → bubbles viewport path, including the end-of-list clamp
+  and the cut of over-wide rows (both verified by mutation). 12–16 → 8–9 ms per
+  event, measured at load average ~175.
+- **Trackpad bursts fold into one frame per 33 ms.** `tui.WheelCoalescer` is a
+  program filter (`cmd/root.go`): the first wheel event of a burst passes, the
+  rest of each 33 ms are folded into one `scrollByMsg` with the net movement,
+  which moves the selection exactly as the events would have
+  (`TestScrollByMsg_MovesLikeTheWheelEventsItReplaces`).
+
+### Refresh: watch, don't re-search (`local.27`)
+
+**Before:** every refetch tick rebuilt every PR tab from scratch — per tab an
+open search (2 points), a recently-merged search (2), merge-queue lookups (1 per
+repo/base), spinners, a full repaint, and the selected row's enrichment thrown
+away (2 more to re-read it). Measured ~14 points/min, ~850/hour, whether
+anything had changed or not.
+
+**Now** (`prssection/watch.go`, `data/watch.go`, `watchPRs` in `ui.go`):
+
+- **Each tick checks, it doesn't search.** One by-ID *stamp* read for every PR
+  listed across all tabs — `updatedAt` plus the row fields that change without
+  moving it (checks rollup, mergeability, merge-state, merge queue, review
+  decision, state). Measured: 100 stamps = 1 point. Only PRs whose stamp moved
+  are re-read in full (2 points per 50), and `ApplyWatch` patches just those
+  rows. A tick where nothing changed changes nothing: no rebuild, no spinner, no
+  repaint (`TestIntervalRefresh_ReReadsTheListedPRsInsteadOfRebuilding` checks
+  the frame is byte-identical). Unchanged rows keep their enrichment.
+- **Merges come from what's watched.** An open PR whose stamp says MERGED moves
+  into the merged block (newest merge first); closed ones drop out; merged rows
+  age out past `showMergedFor` locally, with no query.
+- **Searching — the only way to find PRs not yet listed — runs every
+  `defaults.searchIntervalSeconds` (default 600)**, quietly: no task, no
+  spinner, and the list changes only if the results differ
+  (`ApplyRediscovered`). Startup, `r`, `R`, `M` and view changes still search at
+  once.
+- **Merged rows are cached across searches.** The merged block is the union of
+  what's held and what the merged search finds (`withRecentMerged`), so a search
+  that comes back short no longer empties it.
+- **A search that suddenly finds nothing while open PRs are listed is ignored**
+  (GitHub's search incidents painted empty tabs); the watch already removes PRs
+  that really close.
+- **After an action of ours** (merge, close, label, enqueue…), the list is
+  re-checked 5 s later rather than at the next tick.
+
+**Cost now:** ~1–2 points/min for the stamp check (one per 100 listed PRs), plus
+2 per 50 *changed* PRs, plus the 10-minute searches (~1.5/min averaged over 3
+tabs) — roughly 3–5 points/min against ~14 before. Estimated from the measured
+per-query costs, not from a live run (see *Live probes cost quota*).
+
+**Measured gotcha:** a full-row by-ID read of 100 PRs in one query timed out at
+GitHub (502 after ~11 s); 50 — the size the search already uses — works. Hence
+`fullBatch = 50`, `stampBatch = 100`.
+
 ## Known-good version labels
 
 Local annotated tags, never pushed. The logo shows the current one (via
@@ -676,6 +744,8 @@ git -C ~/code/gh-dash checkout v4.25.0-local.1
 | `v4.25.0-local.19` | merged PRs ordered newest-merge-first; `M` toggles them (instance-persistent); y/N confirmations take one keystroke, and repeating the opening key confirms |
 | `v4.25.0-local.20` | dragging the divider to the bottom stops above the status bar instead of hiding it (the preview has a minimum renderable height too) |
 | `v4.25.0-local.21` | the divider goes one further: the preview collapses to just its divider line (title + pager hidden), still stopping above the status bar |
+| `v4.25.0-local.22`–`.26` | notifications-view merge, filters survive the refresh, responsiveness during syncs, recently-merged without the `merged:` qualifier (sections above) |
+| `v4.25.0-local.27` | visible-rows-only rendering + trackpad burst folding; refresh watches listed PRs by ID and searches every 10 min; merged rows cached; empty-search guard |
 
 Remember: the checkout **is** the installed extension, so rebuild after any
 `git checkout` or `gh dash` serves a stale binary.
