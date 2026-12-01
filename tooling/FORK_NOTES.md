@@ -686,7 +686,7 @@ anything had changed or not.
 - **Each tick checks, it doesn't search.** One by-ID *stamp* read for every PR
   listed across all tabs — `updatedAt` plus the row fields that change without
   moving it (checks rollup, mergeability, merge-state, merge queue, review
-  decision, state). Measured: 100 stamps = 1 point. Only PRs whose stamp moved
+  decision, state). Measured: 50 stamps = 1 point. Only PRs whose stamp moved
   are re-read in full (2 points per 50), and `ApplyWatch` patches just those
   rows. A tick where nothing changed changes nothing: no rebuild, no spinner, no
   repaint (`TestIntervalRefresh_ReReadsTheListedPRsInsteadOfRebuilding` checks
@@ -707,15 +707,29 @@ anything had changed or not.
   that really close.
 - **After an action of ours** (merge, close, label, enqueue…), the list is
   re-checked 5 s later rather than at the next tick.
+- **New PRs of yours are found within a tick, without searching** (`local.28`).
+  The stamp query also reads the viewer's 10 newest open/merged PRs
+  (`viewer.pullRequests`, newest-created first) — measured: 50 stamps + those 10
+  still cost 1 point. A PR there that no tab has ever listed, created since the
+  tabs first searched, re-searches only the tabs it could belong in: `author:@me`
+  tabs whose `org:`/`repo:` scope covers its repo
+  (`prssection.ListsNewPRsIn`). Each such PR gets at most 2 tries (one for
+  search-index lag); after that it evidently doesn't match the tab's finer terms
+  and the periodic search can have it. PR *numbers* can't do this job — they're
+  per-repo, so they don't order across an org-wide tab. Tabs of other people's
+  PRs (`review-requested:`, …) still rely on the periodic search. With every tab
+  of the operator's config `author:@me`, the periodic search is only a safety
+  net, so the live config sets `searchIntervalSeconds: 1800`.
 
-**Cost now:** ~1–2 points/min for the stamp check (one per 100 listed PRs), plus
+**Cost now:** ~1–3 points/min for the stamp check (one per 50 listed PRs), plus
 2 per 50 *changed* PRs, plus the 10-minute searches (~1.5/min averaged over 3
 tabs) — roughly 3–5 points/min against ~14 before. Estimated from the measured
 per-query costs, not from a live run (see *Live probes cost quota*).
 
 **Measured gotcha:** a full-row by-ID read of 100 PRs in one query timed out at
 GitHub (502 after ~11 s); 50 — the size the search already uses — works. Hence
-`fullBatch = 50`, `stampBatch = 100`.
+`fullBatch = 50`. Stamps too: 100 took 9.8 s (GitHub's limit is ~10 s) and
+502'd once the newest-PRs read was added, so `stampBatch = 50`.
 
 ## Known-good version labels
 
@@ -746,6 +760,7 @@ git -C ~/code/gh-dash checkout v4.25.0-local.1
 | `v4.25.0-local.21` | the divider goes one further: the preview collapses to just its divider line (title + pager hidden), still stopping above the status bar |
 | `v4.25.0-local.22`–`.26` | notifications-view merge, filters survive the refresh, responsiveness during syncs, recently-merged without the `merged:` qualifier (sections above) |
 | `v4.25.0-local.27` | visible-rows-only rendering + trackpad burst folding; refresh watches listed PRs by ID and searches every 10 min; merged rows cached; empty-search guard |
+| `v4.25.0-local.28` | your new PRs found within a tick via `viewer.pullRequests` in the same 1-point query; re-search only the tabs they belong in; stamp batches of 50 |
 
 Remember: the checkout **is** the installed extension, so rebuild after any
 `git checkout` or `gh dash` serves a stale binary.

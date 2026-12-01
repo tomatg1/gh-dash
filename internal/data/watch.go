@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	// stampBatch is the most IDs one nodes() lookup accepts: 100 stamps cost 1
-	// point.
-	stampBatch = 100
+	// stampBatch bounds a stamp read. nodes() accepts 100, and 100 stamps cost 1
+	// point, but took 9.8s -- at GitHub's ~10s limit, and past it (502) with the
+	// viewer's newest PRs added. 50 keeps clear of it.
+	stampBatch = 50
 	// fullBatch bounds a full-row re-read. Measured: 50 cost 2 points; 100 in
 	// one query timed out at GitHub (502 after ~11s) -- the same row fields the
 	// search already reads 50 at a time.
@@ -42,29 +43,65 @@ func StampOf(pr PullRequestData) PullRequestStamp {
 	}
 }
 
-// FetchPullRequestStamps reads the stamps of the given PRs by node ID: 1 point
-// per 100, against 2 per 50 for full rows, so the list is checked cheaply and
-// only the rows whose stamp moved are re-read. PRs that no longer resolve are
-// absent from the result.
-func FetchPullRequestStamps(ids []string) (map[string]PullRequestStamp, error) {
+// NewPullRequest is one of the viewer's most recently created PRs.
+type NewPullRequest struct {
+	Id         string `graphql:"id"`
+	CreatedAt  time.Time
+	Repository struct {
+		NameWithOwner string
+	}
+}
+
+// WatchResult is one watch tick's reading: the stamps of the listed PRs, and the
+// viewer's newest PRs.
+type WatchResult struct {
+	Stamps map[string]PullRequestStamp
+	Newest []NewPullRequest
+}
+
+// newestViewerPRs is how many of the viewer's newest PRs each tick reads: more
+// than anyone opens in a minute.
+const newestViewerPRs = 10
+
+// FetchWatch reads the stamps of the given PRs by node ID -- 1 point per 50,
+// against 2 per 50 for full rows, so the list is checked cheaply and only the
+// rows whose stamp moved are re-read -- and, in the same query, the viewer's
+// newest open or merged PRs, newest first. A PR there that isn't listed is one
+// the viewer just opened: that, not a search, is how tabs of the viewer's own
+// PRs learn of new ones, within a tick, at no extra cost. PRs that no longer
+// resolve are absent from Stamps.
+func FetchWatch(ids []string) (WatchResult, error) {
 	if client == nil {
-		return nil, errors.New("no GraphQL client")
+		return WatchResult{}, errors.New("no GraphQL client")
 	}
 
-	out := make(map[string]PullRequestStamp, len(ids))
-	for start := 0; start < len(ids); start += stampBatch {
+	out := WatchResult{Stamps: make(map[string]PullRequestStamp, len(ids))}
+	for start := 0; start == 0 || start < len(ids); start += stampBatch {
 		var q struct {
 			Nodes []struct {
 				PullRequest PullRequestStamp `graphql:"... on PullRequest"`
 			} `graphql:"nodes(ids: $ids)"`
+			Viewer struct {
+				PullRequests struct {
+					Nodes []NewPullRequest
+				} `graphql:"pullRequests(first: $newest, states: [OPEN, MERGED], orderBy: {field: CREATED_AT, direction: DESC})"`
+			}
 		}
-		if err := client.Query("StampPullRequests", &q, map[string]any{"ids": nodeIDs(ids, start, stampBatch)}); err != nil {
-			return nil, err
+		newest := newestViewerPRs
+		if start > 0 {
+			newest = 1 // read once, with the first batch
+		}
+		vars := map[string]any{"ids": nodeIDs(ids, start, stampBatch), "newest": graphql.Int(newest)}
+		if err := client.Query("WatchPullRequests", &q, vars); err != nil {
+			return WatchResult{}, err
 		}
 		for _, n := range q.Nodes {
 			if n.PullRequest.Id != "" {
-				out[n.PullRequest.Id] = n.PullRequest
+				out.Stamps[n.PullRequest.Id] = n.PullRequest
 			}
+		}
+		if start == 0 {
+			out.Newest = q.Viewer.PullRequests.Nodes
 		}
 	}
 
@@ -85,7 +122,7 @@ func nodeIDs(ids []string, start, size int) []graphql.ID {
 // the search returns, for the PRs already on screen, without a search. It is
 // how the list is kept current between searches -- 60 PRs cost 2 points, the
 // same as one search, but it covers every tab, and nothing is
-// re-searched to find out that nothing changed. See FetchPullRequestStamps for
+// re-searched to find out that nothing changed. See FetchWatch for
 // finding which rows to re-read.
 //
 // PRs that no longer resolve (deleted, or access lost) are absent from the
@@ -103,7 +140,7 @@ func FetchPullRequestsByID(ids []string) (map[string]PullRequestData, error) {
 				PullRequest PullRequestData `graphql:"... on PullRequest"`
 			} `graphql:"nodes(ids: $ids)"`
 		}
-		if err := client.Query("WatchPullRequests", &q, map[string]any{"ids": batch}); err != nil {
+		if err := client.Query("ReadPullRequests", &q, map[string]any{"ids": batch}); err != nil {
 			return nil, err
 		}
 		for _, n := range q.Nodes {

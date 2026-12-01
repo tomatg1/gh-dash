@@ -184,3 +184,24 @@ func TestApplyRediscovered_IgnoresASearchThatSuddenlyFindsNothing(t *testing.T) 
 	require.False(t, m.ApplyRediscovered(msg))
 	require.Equal(t, []int{500, 501, 502}, numbers(m))
 }
+
+func TestListsNewPRsIn_OnlyOwnPRTabsInScope(t *testing.T) {
+	m := watchSection(t, 1)
+	cases := []struct {
+		filter, repo string
+		want         bool
+	}{
+		{"org:acme is:open author:@me", "acme/monorepo", true},
+		{"org:Acme is:open author:@me", "acme/monorepo", true},
+		{"org:acme is:open author:@me", "acmecorp/x", false},
+		{"repo:acme/monorepo is:open author:@me", "acme/monorepo", true},
+		{"repo:acme/monorepo is:open author:@me", "acme/other", false},
+		{"repo:acme/a repo:acme/b is:open author:@me", "acme/b", true},
+		{"is:open author:@me", "anyone/anything", true},
+		{"org:acme is:open review-requested:@me", "acme/monorepo", false},
+	}
+	for _, c := range cases {
+		m.SearchValue = c.filter
+		require.Equal(t, c.want, m.ListsNewPRsIn(c.repo), "%q in %q", c.repo, c.filter)
+	}
+}

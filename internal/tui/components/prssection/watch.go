@@ -20,8 +20,8 @@ import (
 // anything had changed or not. Now:
 //
 //   - each tick checks the PRs already listed, across every tab, with one cheap
-//     by-ID stamp read (1 point per 100), and re-reads in full only the PRs whose
-//     stamp moved (the UI's watchPRs; data.FetchPullRequestStamps). ApplyWatch
+//     by-ID stamp read (1 point per 50), and re-reads in full only the PRs whose
+//     stamp moved (the UI's watchPRs; data.FetchWatch). ApplyWatch
 //     patches just those rows; a tick where nothing changed changes nothing on
 //     screen.
 //   - an open PR that merges moves into the recently-merged block; merged rows
@@ -262,4 +262,29 @@ func (m *Model) ApplyRediscovered(msg SectionPullRequestsRediscoveredMsg) bool {
 	m.UpdateTotalItemsCount(m.TotalCount)
 
 	return true
+}
+
+// ListsNewPRsIn reports whether a PR the viewer just opened in repo (owner/name)
+// could belong in this section, so a new PR re-searches only the tabs it might
+// appear in. Only sections of the viewer's own PRs (author:@me) qualify -- the
+// viewer's newest PRs say nothing about anyone else's -- and when the filter
+// scopes by org: or repo:, the repo must fall inside one of them (GitHub ORs
+// repeated qualifiers). Anything finer (labels, dates) is left to the search.
+func (m *Model) ListsNewPRsIn(repo string) bool {
+	repo = strings.ToLower(repo)
+	mine, scoped, inScope := false, false, false
+	for _, tok := range strings.Fields(strings.ToLower(m.GetFilters())) {
+		switch {
+		case tok == "author:@me":
+			mine = true
+		case strings.HasPrefix(tok, "org:"):
+			scoped = true
+			inScope = inScope || strings.HasPrefix(repo, strings.TrimPrefix(tok, "org:")+"/")
+		case strings.HasPrefix(tok, "repo:"):
+			scoped = true
+			inScope = inScope || repo == strings.TrimPrefix(tok, "repo:")
+		}
+	}
+
+	return mine && (!scoped || inScope)
 }

@@ -56,6 +56,11 @@ type Model struct {
 	// of the listed PRs is in flight (see watchPRs).
 	lastPRSearch  time.Time
 	watchInFlight bool
+	// New-PR detection (see newPRSections): when the PR tabs first searched,
+	// every PR ever listed, and how often each new PR has triggered a search.
+	firstPRSearch time.Time
+	everListed    map[string]bool
+	newPRSearches map[string]int
 
 	keys             *keys.KeyMap
 	sidebar          sidebar.Model
@@ -819,6 +824,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.applyToPRSections(func(s *prssection.Model) bool {
 			return s.ApplyWatch(msg.fresh, time.Now())
 		}))
+		for _, s := range m.newPRSections(msg.newest) {
+			cmds = append(cmds, s.Rediscover())
+		}
 
 	case prssection.SectionPullRequestsRediscoveredMsg:
 		if msg.Err != nil {
@@ -2105,6 +2113,9 @@ func (m *Model) fetchAllViewSections() ([]section.Section, tea.Cmd) {
 		return s, tea.Batch(cmds...)
 	case config.PRsView:
 		m.lastPRSearch = time.Now()
+		if m.firstPRSearch.IsZero() {
+			m.firstPRSearch = m.lastPRSearch
+		}
 		s, prcmds := prssection.FetchAllSections(m.ctx, m.prs)
 		cmds = append(cmds, prcmds)
 		return s, tea.Batch(cmds...)
@@ -2444,8 +2455,50 @@ const watchAfterActionDelay = 5 * time.Second
 type watchPRsSoonMsg struct{}
 
 type prsWatchedMsg struct {
-	fresh map[string]data.PullRequestData
-	err   error
+	fresh  map[string]data.PullRequestData
+	newest []data.NewPullRequest
+	err    error
+}
+
+// newPRSearchTries bounds how many ticks a new PR re-searches its tabs: the
+// search index can lag a PR's creation by a few seconds, so one more try covers
+// a search that ran too soon; past that, the PR doesn't match the tab's finer
+// terms (labels, dates) and the periodic search can have it.
+const newPRSearchTries = 2
+
+// newPRSections picks the tabs to re-search for PRs the viewer has opened since
+// the tabs first searched and that no tab has listed: only tabs the PR could
+// belong in (prssection.ListsNewPRsIn), and only newPRSearchTries times per PR.
+func (m *Model) newPRSections(newest []data.NewPullRequest) []*prssection.Model {
+	if m.everListed == nil {
+		m.everListed, m.newPRSearches = map[string]bool{}, map[string]int{}
+	}
+	sections := m.prSections()
+	for _, s := range sections {
+		for _, id := range s.WatchIDs() {
+			m.everListed[id] = true
+		}
+	}
+	// Server clock vs ours: anything a little older than the first search may
+	// still have been missed by it.
+	since := m.firstPRSearch.Add(-2 * time.Minute)
+	picked := map[int]bool{}
+	var out []*prssection.Model
+	for _, pr := range newest {
+		if m.firstPRSearch.IsZero() || m.everListed[pr.Id] || pr.CreatedAt.Before(since) ||
+			m.newPRSearches[pr.Id] >= newPRSearchTries {
+			continue
+		}
+		m.newPRSearches[pr.Id]++
+		for _, s := range sections {
+			if !picked[s.Id] && s.ListsNewPRsIn(pr.Repository.NameWithOwner) {
+				picked[s.Id] = true
+				out = append(out, s)
+			}
+		}
+	}
+
+	return out
 }
 
 func (m *Model) prSections() []*prssection.Model {
@@ -2460,8 +2513,10 @@ func (m *Model) prSections() []*prssection.Model {
 }
 
 // watchPRs checks every listed PR, across all the PR tabs, for changes: one
-// cheap stamp read for all of them (1 point per 100), then a full re-read of
-// only those whose stamp moved -- usually none.
+// cheap stamp read for all of them (1 point per 50), then a full re-read of
+// only those whose stamp moved -- usually none. The same read brings the
+// viewer's newest PRs, which is how a PR the viewer just opened is found (see
+// newPRSections) without searching.
 func (m *Model) watchPRs() tea.Cmd {
 	if m.watchInFlight {
 		return nil
@@ -2482,21 +2537,17 @@ func (m *Model) watchPRs() tea.Cmd {
 	m.watchInFlight = true
 
 	return func() tea.Msg {
-		if len(ids) == 0 {
-			// Nothing to read; still lets merged rows age out.
-			return prsWatchedMsg{}
-		}
-		stamps, err := data.FetchPullRequestStamps(ids)
+		w, err := data.FetchWatch(ids)
 		if err != nil {
 			return prsWatchedMsg{err: err}
 		}
-		changed := data.ChangedStamps(ids, held, stamps)
+		changed := data.ChangedStamps(ids, held, w.Stamps)
 		if len(changed) == 0 {
-			return prsWatchedMsg{}
+			return prsWatchedMsg{newest: w.Newest}
 		}
 		fresh, err := data.FetchPullRequestsByID(changed)
 
-		return prsWatchedMsg{fresh: fresh, err: err}
+		return prsWatchedMsg{fresh: fresh, newest: w.Newest, err: err}
 	}
 }
 
