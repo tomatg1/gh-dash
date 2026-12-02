@@ -651,6 +651,28 @@ whole window at once) you still have the terminal's own selection:
 
 ---
 
+### The state icon says whether an open PR can merge (`local.29`)
+
+**Symptom:** an approved, CI-green PR with merge conflicts looked ready in the
+list — every cell green. Upstream's row has no mergeability cell: the first icon
+is green for any open PR, and conflicts only show in the preview's Checks
+section (`RenderMergeStateStatus` exists in `prrow.go` but nothing calls it).
+
+**Now** the open icon follows `mergeStateStatus` (`prrow.renderOpenState`):
+
+| GitHub | icon |
+|---|---|
+| `CLEAN`, `HAS_HOOKS`, `UNSTABLE` | green open icon (UNSTABLE = only optional checks failing; the CI cell shows them) |
+| `DIRTY`, or `mergeable: CONFLICTING` | red warning — conflicts |
+| `BEHIND` | yellow behind icon |
+| `BLOCKED` | yellow blocked icon |
+| `UNKNOWN` | grey open icon — GitHub hasn't computed it yet |
+
+Draft, queued, merged and closed are unchanged. Measured on the operator's open
+PRs first: merge-queue repos report `CLEAN` for ready PRs (so they stay green),
+and ~5 in 18 read `UNKNOWN` until GitHub computes mergeability. Both fields are
+in the watch's stamp, so a row updates within a tick once it does.
+
 ### Scrolling at the operator's real size (`local.27`)
 
 `local.25` measured at 180x50 with 20–40 rows a tab. At the operator's real
@@ -761,6 +783,7 @@ git -C ~/code/gh-dash checkout v4.25.0-local.1
 | `v4.25.0-local.22`–`.26` | notifications-view merge, filters survive the refresh, responsiveness during syncs, recently-merged without the `merged:` qualifier (sections above) |
 | `v4.25.0-local.27` | visible-rows-only rendering + trackpad burst folding; refresh watches listed PRs by ID and searches every 10 min; merged rows cached; empty-search guard |
 | `v4.25.0-local.28` | your new PRs found within a tick via `viewer.pullRequests` in the same 1-point query; re-search only the tabs they belong in; stamp batches of 50 |
+| `v4.25.0-local.29` | the open-PR icon shows mergeability: red on conflicts, yellow when behind or blocked, grey until computed |
 
 Remember: the checkout **is** the installed extension, so rebuild after any
 `git checkout` or `gh dash` serves a stale binary.

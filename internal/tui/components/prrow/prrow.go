@@ -83,9 +83,8 @@ func (pr *PullRequest) renderState() string {
 		}
 		if pr.Data.Primary.IsDraft {
 			return mergeCellStyle.Foreground(pr.Ctx.Theme.FaintText).Render(constants.DraftIcon)
-		} else {
-			return mergeCellStyle.Foreground(pr.Ctx.Styles.Colors.OpenPR).Render(constants.OpenIcon)
 		}
+		return pr.renderOpenState(mergeCellStyle)
 	case "CLOSED":
 		return mergeCellStyle.Foreground(pr.Ctx.Styles.Colors.ClosedPR).
 			Render(constants.ClosedIcon)
@@ -94,6 +93,28 @@ func (pr *PullRequest) renderState() string {
 			Render(constants.MergedIcon)
 	default:
 		return mergeCellStyle.Foreground(pr.Ctx.Theme.FaintText).Render("-")
+	}
+}
+
+// renderOpenState draws an open PR's state icon by whether it can merge, not
+// just that it's open: the row's other cells (review, CI) can all be green on a
+// PR that conflicts with its base, and upstream showed that only in the preview.
+// UNSTABLE is mergeable (only non-required checks failing, which the CI cell
+// shows); UNKNOWN means GitHub hasn't computed it yet, and the watch picks it up
+// when it has.
+func (pr *PullRequest) renderOpenState(style lipgloss.Style) string {
+	p := pr.Data.Primary
+	switch {
+	case p.MergeStateStatus == "DIRTY" || p.Mergeable == "CONFLICTING":
+		return style.Foreground(pr.Ctx.Theme.ErrorText).Render(constants.ConflictIcon)
+	case p.MergeStateStatus == "BEHIND":
+		return style.Foreground(pr.Ctx.Theme.WarningText).Render(constants.BehindIcon)
+	case p.MergeStateStatus == "BLOCKED":
+		return style.Foreground(pr.Ctx.Theme.WarningText).Render(constants.BlockedIcon)
+	case p.MergeStateStatus == "UNKNOWN" || p.MergeStateStatus == "":
+		return style.Foreground(pr.Ctx.Theme.FaintText).Render(constants.OpenIcon)
+	default: // CLEAN, HAS_HOOKS, UNSTABLE
+		return style.Foreground(pr.Ctx.Styles.Colors.OpenPR).Render(constants.OpenIcon)
 	}
 }
 
