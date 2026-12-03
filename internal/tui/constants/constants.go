@@ -42,6 +42,7 @@ const (
 	ActionRequiredIcon   = "" // nf-cod-warning (matches GitHub UI)
 
 	BehindIcon         = "󰇮"
+	ConflictIcon       = "\uea6c" // nf-cod-warning: merge conflicts, as GitHub flags them
 	BlockedIcon        = ""
 	ClosedIcon         = ""
 	CodeReviewIcon     = ""
