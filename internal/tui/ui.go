@@ -56,6 +56,9 @@ type Model struct {
 	// of the listed PRs is in flight (see watchPRs).
 	lastPRSearch  time.Time
 	watchInFlight bool
+	// A PR tab's search failed, leaving it empty and loading: the next tick
+	// rebuilds the tabs with a full fetch, as before the watch existed.
+	prSearchFailed bool
 	// New-PR detection (see newPRSections): when the PR tabs first searched,
 	// every PR ever listed, and how often each new PR has triggered a search.
 	firstPRSearch time.Time
@@ -797,7 +800,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case intervalRefresh:
-		if m.ctx.View == config.PRsView && len(m.prSections()) > 0 {
+		if m.ctx.View == config.PRsView && len(m.prSections()) > 0 && !m.prSearchFailed {
 			// Between searches, only re-read what's listed; see prssection/watch.go.
 			search := time.Duration(m.ctx.Config.Defaults.EffectiveSearchSeconds()) * time.Second
 			if time.Since(m.lastPRSearch) >= search {
@@ -808,6 +811,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.doRefreshAtInterval())
 			break
 		}
+		m.prSearchFailed = false
 		newSections, fetchSectionsCmds := m.fetchAllViewSections()
 		m.setCurrentViewSections(newSections)
 		cmds = append(cmds, fetchSectionsCmds, m.doRefreshAtInterval())
@@ -840,6 +844,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ctx.User = msg.user
 
 	case constants.TaskFinishedMsg:
+		// A failed PR-tab fetch never reaches its section, which stays loading
+		// and empty -- and the watch skips loading tabs -- so recover on the next
+		// tick with a full fetch.
+		if msg.Err != nil && msg.SectionType == prssection.SectionType && strings.HasPrefix(msg.TaskId, "fetching_prs_") {
+			m.prSearchFailed = true
+		}
 		task, ok := m.tasks[msg.TaskId]
 		if ok {
 			log.Info("Task finished", "id", task.Id)

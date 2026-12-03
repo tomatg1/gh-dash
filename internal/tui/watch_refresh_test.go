@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/dlvhdr/gh-dash/v4/internal/data"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/prssection"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/section"
+	"github.com/dlvhdr/gh-dash/v4/internal/tui/constants"
 )
 
 func watchModel(t *testing.T) Model {
@@ -118,4 +120,32 @@ func TestNewPRSections_ReSearchOnlyForNewPRsInScope(t *testing.T) {
 	require.Equal(t, []int{tabs[2].Id}, sectionIDs(m.newPRSections([]data.NewPullRequest{
 		newPR("NEW2", "other/tool", time.Now()),
 	})))
+}
+
+// A failed search (say, no token yet at login) never reaches its tab, which
+// stays loading and empty; the watch skips loading tabs, so without this the
+// list stayed blank until a restart. The next tick must fetch the tabs afresh.
+func TestIntervalRefresh_RecoversFromAFailedSearch(t *testing.T) {
+	m := watchModel(t)
+	m.lastPRSearch = time.Now()
+	sections := append([]section.Section(nil), m.prs...)
+
+	m = step(m, constants.TaskFinishedMsg{
+		SectionId:   0,
+		SectionType: prssection.SectionType,
+		TaskId:      "fetching_prs_0_x",
+		Err:         errors.New("no token"),
+	})
+	require.True(t, m.prSearchFailed)
+
+	next, _ := m.Update(intervalRefresh(time.Now()))
+	m = next.(Model)
+	require.False(t, m.prSearchFailed)
+	require.False(t, m.watchInFlight, "a failed search isn't followed by a watch")
+	require.NotEqual(t, sections, m.prs, "the tabs were rebuilt by a full fetch")
+
+	// The fetch after that is the watch again.
+	next, _ = m.Update(intervalRefresh(time.Now()))
+	m = next.(Model)
+	require.True(t, m.watchInFlight)
 }
