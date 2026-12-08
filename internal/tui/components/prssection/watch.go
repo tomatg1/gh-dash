@@ -208,11 +208,9 @@ func (m *Model) Rediscover() tea.Cmd {
 		data.EnrichMergeQueueStatus(defaults, res.Prs)
 		prs, found := res.Prs, len(res.Prs)
 		if window > 0 {
-			var searched []data.PullRequestData
-			if mres, mErr := data.FetchPullRequests(data.MergedQuery(filters), limit, nil); mErr == nil {
-				searched = mres.Prs
-			}
-			prs = withRecentMerged(prs, searched, held, time.Now().Add(-window))
+			since := time.Now().Add(-window)
+			searched, _ := data.FetchRecentlyMerged(filters, limit, since)
+			prs = withRecentMerged(prs, searched, held, since)
 		}
 
 		return SectionPullRequestsRediscoveredMsg{

@@ -158,3 +158,58 @@ func MergedSince(prs []PullRequestData, since time.Time) []PullRequestData {
 
 	return out
 }
+
+// maxMergedPages bounds how far FetchRecentlyMerged pages: at a 50-row page,
+// 500 merges in the window. Past it the block is short, not wrong.
+const maxMergedPages = 10
+
+// FetchRecentlyMerged returns the PRs matching a section's filter that were
+// merged at or after since, newest merge first.
+//
+// One page used to be all of it, so a fresh start listed at most the section's
+// limit of merges: 50 of the 117 one org tab had merged in its 24h window
+// (measured 2026-12-08), while a long-running instance, which also keeps the
+// merges it watched happen, showed nearly all of them -- the same tab read ~135
+// rows before a restart and 72 after. It now pages until the window is
+// exhausted.
+//
+// The merged search is sorted by updatedAt descending (see MergedQuery), and a
+// PR's mergedAt is never after its updatedAt, so once a page ends with a PR
+// updated before since, every PR after it was merged before since too, and
+// paging stops. A page that fails ends the paging; the PRs gathered so far are
+// returned with the error.
+func FetchRecentlyMerged(baseFilter string, pageSize int, since time.Time) ([]PullRequestData, error) {
+	return pageRecentlyMerged(func(after *PageInfo) (PullRequestsResponse, error) {
+		return FetchPullRequests(MergedQuery(baseFilter), pageSize, after)
+	}, since, maxMergedPages)
+}
+
+func pageRecentlyMerged(
+	fetch func(after *PageInfo) (PullRequestsResponse, error),
+	since time.Time,
+	maxPages int,
+) ([]PullRequestData, error) {
+	var all []PullRequestData
+	var after *PageInfo
+	for range maxPages {
+		res, err := fetch(after)
+		if err != nil {
+			return sortedMergedSince(all, since), err
+		}
+		all = append(all, res.Prs...)
+		if len(res.Prs) == 0 || !res.PageInfo.HasNextPage ||
+			res.Prs[len(res.Prs)-1].UpdatedAt.Before(since) {
+			break
+		}
+		after = &res.PageInfo
+	}
+
+	return sortedMergedSince(all, since), nil
+}
+
+func sortedMergedSince(prs []PullRequestData, since time.Time) []PullRequestData {
+	out := MergedSince(prs, since)
+	SortByMergedAtDesc(out)
+
+	return out
+}

@@ -699,17 +699,15 @@ func (m *Model) FetchNextPageSectionRows() []tea.Cmd {
 		// Keep recently-merged PRs visible for a configurable window. Only on the
 		// first page (PageInfo == nil) so pagination doesn't re-append them, and
 		// not at all while the `M` toggle hides them — no point paying for a search
-		// whose results would be filtered straight back out.
-		// Only on the first page, so pagination doesn't re-append them. The
-		// merged rows already held are kept alongside what the merged search finds
-		// (see withRecentMerged), so a search that comes back short doesn't empty
-		// the block.
+		// whose results would be filtered straight back out. The merged search
+		// pages through the whole window (not just the section's limit), and the
+		// merged rows already held are kept alongside what it finds (see
+		// withRecentMerged), so a search that comes back short doesn't empty the
+		// block.
 		if m.PageInfo == nil && window > 0 {
-			var searched []data.PullRequestData
-			if mres, mErr := data.FetchPullRequests(data.MergedQuery(m.GetFilters()), *limit, nil); mErr == nil {
-				searched = mres.Prs
-			}
-			res.Prs = withRecentMerged(res.Prs, searched, held, time.Now().Add(-window))
+			since := time.Now().Add(-window)
+			searched, _ := data.FetchRecentlyMerged(m.GetFilters(), *limit, since)
+			res.Prs = withRecentMerged(res.Prs, searched, held, since)
 		}
 
 		prs := make([]prrow.Data, 0)

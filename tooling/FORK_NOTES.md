@@ -461,6 +461,16 @@ same 44 merges whenever GitHub answered properly; during the incident the old
 query returned 0 while this one returned 44. It cannot help when GitHub answers
 an ordinary search with an empty result — gh-dash can't tell that from "no PRs".
 
+**The merged search pages through the whole window** (`local.31`). It used to
+read one page of the section's limit (`prsLimit`, 50), so a fresh start listed
+at most 50 merges, while a long-running instance also kept the merges it
+watched happen and so listed nearly all of them. Measured 2026-12-08 on the
+org tab: 117 merges in the 24h window; ~135 rows before a restart, 72 after.
+`data.FetchRecentlyMerged` now pages (up to 10 pages) until a page ends with a
+PR updated before the window starts. The search is newest-updated first and a
+PR merges no later than its last update, so nothing later in the results can
+be inside the window. Live: 117 of 117 in 3 pages, ~4s and ~1.5 points a page.
+
 **Ordered newest-merge-first.** Search returns results in the *filter's* sort order
 — with `sort:created-desc` in the filter, a PR opened days ago and merged a minute
 ago comes back below one opened today and merged yesterday (gh-dash's own appended
@@ -784,6 +794,7 @@ git -C ~/code/gh-dash checkout v4.25.0-local.1
 | `v4.25.0-local.27` | visible-rows-only rendering + trackpad burst folding; refresh watches listed PRs by ID and searches every 10 min; merged rows cached; empty-search guard |
 | `v4.25.0-local.28` | your new PRs found within a tick via `viewer.pullRequests` in the same 1-point query; re-search only the tabs they belong in; stamp batches of 50 |
 | `v4.25.0-local.29` | the open-PR icon shows mergeability: red on conflicts, yellow when behind or blocked, grey until computed |
+| `v4.25.0-local.31` | the recently-merged block pages through the whole `showMergedFor` window, so a fresh start lists every merge, not the first `prsLimit` |
 
 Remember: the checkout **is** the installed extension, so rebuild after any
 `git checkout` or `gh dash` serves a stale binary.
