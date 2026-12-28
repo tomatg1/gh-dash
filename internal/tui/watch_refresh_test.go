@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/dlvhdr/gh-dash/v4/internal/config"
 	"github.com/dlvhdr/gh-dash/v4/internal/data"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/prssection"
 	"github.com/dlvhdr/gh-dash/v4/internal/tui/components/section"
@@ -148,4 +149,24 @@ func TestIntervalRefresh_RecoversFromAFailedSearch(t *testing.T) {
 	next, _ = m.Update(intervalRefresh(time.Now()))
 	m = next.(Model)
 	require.True(t, m.watchInFlight)
+}
+
+// Left open on a large inbox, the notifications view used to refetch every tab
+// on each PR tick, which spent the whole hourly REST allowance.
+func TestIntervalRefresh_NotificationsViewWaitsItsOwnInterval(t *testing.T) {
+	m := watchModel(t)
+	m.ctx.View = config.NotificationsView
+	m.ctx.Config.Defaults.RefetchIntervalSeconds = 60
+	recent := time.Now().Add(-time.Minute)
+	m.lastNotificationsFetch = recent
+
+	next, cmd := m.Update(intervalRefresh(time.Now()))
+	m = next.(Model)
+	require.NotNil(t, cmd, "the tick is re-armed")
+	require.Equal(t, recent, m.lastNotificationsFetch, "nothing was fetched yet")
+
+	m.lastNotificationsFetch = time.Now().Add(-notificationsRefreshInterval)
+	next, _ = m.Update(intervalRefresh(time.Now()))
+	m = next.(Model)
+	require.Less(t, time.Since(m.lastNotificationsFetch), time.Minute, "refreshed once due")
 }

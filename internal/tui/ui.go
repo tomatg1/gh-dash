@@ -54,8 +54,9 @@ import (
 type Model struct {
 	// PRs view refresh: when its searches last ran, and whether a by-ID re-read
 	// of the listed PRs is in flight (see watchPRs).
-	lastPRSearch  time.Time
-	watchInFlight bool
+	lastPRSearch           time.Time
+	lastNotificationsFetch time.Time
+	watchInFlight          bool
 	// A PR tab's search failed, leaving it empty and loading: the next tick
 	// rebuilds the tabs with a full fetch, as before the watch existed.
 	prSearchFailed bool
@@ -808,6 +809,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				cmds = append(cmds, m.watchPRs())
 			}
+			cmds = append(cmds, m.doRefreshAtInterval())
+			break
+		}
+		if m.ctx.View == config.NotificationsView &&
+			time.Since(m.lastNotificationsFetch) < notificationsRefreshInterval {
 			cmds = append(cmds, m.doRefreshAtInterval())
 			break
 		}
@@ -2117,6 +2123,7 @@ func (m *Model) fetchAllViewSections() ([]section.Section, tea.Cmd) {
 		m.repo = &s
 		return nil, tea.Batch(cmds...)
 	case config.NotificationsView:
+		m.lastNotificationsFetch = time.Now()
 		s, notifCmd := notificationssection.FetchAllSections(m.ctx, m.notifications)
 		cmds = append(cmds, notifCmd)
 		m.notifications = s
@@ -2587,6 +2594,10 @@ func (m *Model) applyToPRSections(apply func(*prssection.Model) bool) tea.Cmd {
 
 	return tea.Batch(cmds...)
 }
+
+// notificationsRefreshInterval is slower than the PR tick because a notifications
+// refresh costs a REST request per page and lookups for every row it lists.
+const notificationsRefreshInterval = 10 * time.Minute
 
 func (m *Model) doRefreshAtInterval() tea.Cmd {
 	secs := m.ctx.Config.Defaults.EffectiveRefetchSeconds()

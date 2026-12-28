@@ -149,14 +149,13 @@ func FetchNotifications(
 		// No repo filter, fetch all notifications
 		path := fmt.Sprintf("notifications?per_page=%d&page=%d%s", limit, page, allParam)
 		log.Debug("Fetching notifications", "limit", limit, "page", page, "readState", readState)
-		err = client.Get(path, &allNotifications)
+		allNotifications, err = notificationPages.get(path, client.Get)
 		if err != nil {
 			return NotificationsResponse{}, err
 		}
 	} else {
 		// Fetch notifications for each repo and combine
 		for _, repo := range repoFilters {
-			var repoNotifications []NotificationData
 			path := fmt.Sprintf(
 				"repos/%s/notifications?per_page=%d&page=%d%s",
 				repo,
@@ -175,7 +174,7 @@ func FetchNotifications(
 				"readState",
 				readState,
 			)
-			err = client.Get(path, &repoNotifications)
+			repoNotifications, err := notificationPages.get(path, client.Get)
 			if err != nil {
 				log.Warn("Failed to fetch notifications for repo", "repo", repo, "err", err)
 				continue
@@ -365,6 +364,10 @@ func FetchCommentAuthor(apiUrl string) (string, error) {
 		return "", nil
 	}
 
+	if author, ok := commentAuthors.Load(apiUrl); ok {
+		return author.(string), nil
+	}
+
 	client, err := getRESTClient()
 	if err != nil {
 		return "", err
@@ -384,6 +387,7 @@ func FetchCommentAuthor(apiUrl string) (string, error) {
 		return "", err
 	}
 
+	commentAuthors.Store(apiUrl, response.User.Login)
 	return response.User.Login, nil
 }
 

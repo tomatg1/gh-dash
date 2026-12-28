@@ -31,6 +31,10 @@ var repoFilterRegex = regexp.MustCompile(`repo:([^\s]+)`)
 // stateFilterRegex matches "is:unread", "is:read", "is:done", "is:all" patterns
 var stateFilterRegex = regexp.MustCompile(`is:(unread|read|done|all)`)
 
+// maxPagesPerFetch stops a tab whose filter matches little from reading the whole
+// inbox: with thousands unread, that alone used up the hourly REST allowance.
+const maxPagesPerFetch = 10
+
 // reasonFilterRegex matches "reason:value" patterns in search strings
 var reasonFilterRegex = regexp.MustCompile(`reason:([^\s]+)`)
 
@@ -649,7 +653,7 @@ func (m *Model) FetchNextPageSectionRows() []tea.Cmd {
 		currentPageInfo := pageInfo
 		var lastPageInfo data.PageInfo
 		isFirstPage := pageInfo == nil
-		for {
+		for pagesRead := 1; ; pagesRead++ {
 			res, err := data.FetchNotifications(
 				limit,
 				filters.RepoFilters,
@@ -792,7 +796,8 @@ func (m *Model) FetchNextPageSectionRows() []tea.Cmd {
 			}
 
 			// Check if we have enough notifications or if we've run out of pages
-			if len(notifications) >= limit || !lastPageInfo.HasNextPage {
+			if len(notifications) >= limit || !lastPageInfo.HasNextPage ||
+				pagesRead >= maxPagesPerFetch {
 				break
 			}
 
